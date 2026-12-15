@@ -1,8 +1,8 @@
-# Mini Redis
+﻿# Mini Redis
 
 A lightweight, Redis-inspired in-memory key-value server written in Rust. The goal is to build a small systems project that makes networking, concurrency, ownership, and data-structure trade-offs easy to inspect and explain.
 
-> **Status:** the in-memory storage engine is implemented. TCP networking, concurrent client handling, and expiration are being added through focused pull requests.
+> **Status:** the storage engine and a line-oriented TCP server are implemented. Further work will improve lifecycle management, expiration, and operational polish.
 
 ## Goals
 
@@ -11,54 +11,50 @@ A lightweight, Redis-inspired in-memory key-value server written in Rust. The go
 - Use safe Rust and Tokio for asynchronous networking and concurrent clients.
 - Test observable behavior, including parsing, storage semantics, and client interactions.
 
-## Planned commands
+## Supported commands
 
-| Command | Purpose |
-| --- | --- |
-| `PING` | Check that the server is responsive. |
-| `SET key value` | Store or replace a value. |
-| `GET key` | Retrieve a value. |
-| `DEL key` | Delete a key. |
-| `EXISTS key` | Check whether a key exists. |
-| `EXPIRE key seconds` | Set a key's time-to-live. |
-| `TTL key` | Inspect the remaining time-to-live. |
+| Command | Purpose | Response |
+| --- | --- | --- |
+| `PING` | Check that the server is responsive. | `PONG` |
+| `SET key value` | Store or replace a value. Values may contain spaces. | `OK` |
+| `GET key` | Retrieve a value. | Value or `(nil)` |
+| `DEL key` | Delete a key. | `1` if removed, otherwise `0` |
+| `EXISTS key` | Check whether a key exists. | `1` if present, otherwise `0` |
 
-The command protocol will be deliberately small and documented. This project is Redis-inspired, not intended to be wire-compatible with Redis.
+See [docs/protocol.md](docs/protocol.md) for framing, examples, and error behavior. The protocol is intentionally small and is not wire-compatible with Redis.
 
-## Storage engine
-
-The current storage layer is an in-memory `HashMap<String, String>` exposed through a small `Store` API. `SET` inserts or replaces a value, `GET` borrows the stored value, `DEL` removes a key, and `EXISTS` checks key presence. The store itself is intentionally single-owner; the upcoming server layer will apply shared async synchronization around it.
-
-## Architecture (target)
+## Architecture
 
 ```text
-          TCP clients
-               |
-               v
-        Tokio TCP listener
-               |
-               v
-         Command parser
-               |
-               v
-        Command dispatcher
-               |
-               v
-       Shared in-memory store
-          (key -> value)
-               |
-               v
-       Expiration management
+              TCP clients
+                   |
+                   v
+           Tokio TCP listener
+                   |
+            one task per client
+                   |
+                   v
+             Line parser
+                   |
+                   v
+          Command dispatcher
+                   |
+                   v
+        Arc<RwLock<Store>>
+          (HashMap key/value)
 ```
+
+The storage module owns only key-value semantics. The server module owns TCP connection handling and shares the store using Tokio's asynchronous `RwLock`. Read-only commands use a read lock; mutations use a write lock.
 
 ## Development roadmap
 
 - [x] Project scaffold, Rust toolchain baseline, and CI checks.
-- [x] In-memory storage engine (SET, GET, DEL, EXISTS) with unit tests.
-- [ ] TCP server and request/response protocol.
-- [ ] Concurrent client handling and graceful shutdown.
+- [x] In-memory storage engine with unit tests.
+- [x] TCP server, command parser, and line-oriented request/response protocol.
+- [x] Concurrent client connections sharing one store.
+- [ ] Graceful shutdown and connection lifecycle polish.
 - [ ] Key expiration (TTL) support.
-- [ ] Integration tests, benchmarks, and final documentation.
+- [ ] Benchmarks and final documentation.
 
 ## Requirements
 
@@ -75,7 +71,24 @@ cargo test --all-targets --all-features
 
 ## Run
 
-The server executable will be added with the TCP server implementation. At the current stage, the crate provides the storage library only.
+```powershell
+cargo run
+```
+
+The server listens on `127.0.0.1:6379` by default.
+
+A quick manual check using PowerShell:
+
+```powershell
+$client = [System.Net.Sockets.TcpClient]::new('127.0.0.1', 6379)
+$stream = $client.GetStream()
+$writer = [System.IO.StreamWriter]::new($stream)
+$reader = [System.IO.StreamReader]::new($stream)
+$writer.AutoFlush = $true
+$writer.WriteLine('PING')
+$reader.ReadLine()
+$client.Dispose()
+```
 
 ## Contributing
 

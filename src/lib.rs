@@ -1,10 +1,11 @@
 ﻿//! Mini Redis is a small, Redis-inspired in-memory key-value server.
 //!
-//! The project is intentionally implemented in small, reviewable stages. The
-//! storage engine is independent of the TCP server and can be tested directly.
+//! The storage engine is independent of networking. The TCP server shares it
+//! between clients through Tokio's asynchronous read-write lock.
 
 #![forbid(unsafe_code)]
 
+pub mod server;
 pub mod storage;
 
 /// Default TCP address used by the server.
