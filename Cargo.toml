@@ -1,0 +1,9 @@
+﻿[package]
+name = "mini-redis"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "A lightweight, Redis-inspired in-memory key-value server written in Rust."
+
+[dependencies]
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
