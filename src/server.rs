@@ -1,42 +1,108 @@
 //! A small line-oriented TCP server for the Mini Redis command set.
 
+use std::future::Future;
 use std::io;
 use std::sync::Arc;
 
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, watch};
+use tokio::task::JoinSet;
 
 use crate::storage::Store;
 
 /// Store state shared by all connected clients.
 pub type SharedStore = Arc<RwLock<Store>>;
 
-/// Accepts TCP clients and serves each connection in its own Tokio task.
+/// Accepts clients continuously without a shutdown condition.
 ///
-/// The listener is supplied by the caller so that startup configuration and
-/// ephemeral-port tests do not need to be coupled to this accept loop.
+/// Applications should generally use [`run_with_shutdown`] so that active
+/// connections can be stopped cleanly when the process receives a signal.
 pub async fn run(listener: TcpListener, store: SharedStore) -> io::Result<()> {
-    loop {
-        let (stream, peer_address) = listener.accept().await?;
-        let store = Arc::clone(&store);
+    run_with_shutdown(listener, store, std::future::pending()).await
+}
 
-        tokio::spawn(async move {
-            if let Err(error) = handle_connection(stream, store).await {
-                eprintln!("client {peer_address} disconnected with error: {error}");
+/// Accepts TCP clients until `shutdown` completes, then closes active clients
+/// and waits for their connection tasks to finish.
+///
+/// A command already being processed is allowed to finish its response. The
+/// server then closes that connection instead of waiting indefinitely for the
+/// next command from an idle client.
+pub async fn run_with_shutdown<F>(
+    listener: TcpListener,
+    store: SharedStore,
+    shutdown: F,
+) -> io::Result<()>
+where
+    F: Future<Output = ()> + Send,
+{
+    let (shutdown_sender, shutdown_receiver) = watch::channel(false);
+    let mut connection_tasks = JoinSet::new();
+    tokio::pin!(shutdown);
+
+    loop {
+        tokio::select! {
+            _ = &mut shutdown => {
+                break;
             }
-        });
+            accepted = listener.accept() => {
+                let (stream, peer_address) = accepted?;
+                let store = Arc::clone(&store);
+                let shutdown_receiver = shutdown_receiver.clone();
+
+                connection_tasks.spawn(async move {
+                    if let Err(error) = handle_connection(stream, store, shutdown_receiver).await {
+                        eprintln!("client {peer_address} disconnected with error: {error}");
+                    }
+                });
+            }
+            Some(result) = connection_tasks.join_next(), if !connection_tasks.is_empty() => {
+                log_task_result(result);
+            }
+        }
+    }
+
+    // Notify all active handlers. They finish any in-flight command, observe
+    // the signal before reading another request, and close their sockets.
+    let _ = shutdown_sender.send(true);
+
+    while let Some(result) = connection_tasks.join_next().await {
+        log_task_result(result);
+    }
+
+    Ok(())
+}
+
+fn log_task_result(result: Result<(), tokio::task::JoinError>) {
+    if let Err(error) = result {
+        if !error.is_cancelled() {
+            eprintln!("client task failed: {error}");
+        }
     }
 }
 
-async fn handle_connection(stream: TcpStream, store: SharedStore) -> io::Result<()> {
+async fn handle_connection(
+    stream: TcpStream,
+    store: SharedStore,
+    mut shutdown: watch::Receiver<bool>,
+) -> io::Result<()> {
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
     let mut line = String::new();
 
     loop {
         line.clear();
-        let bytes_read = reader.read_line(&mut line).await?;
+        let bytes_read = tokio::select! {
+            biased;
+            changed = shutdown.changed() => {
+                if changed.is_err() || *shutdown.borrow() {
+                    return Ok(());
+                }
+                continue;
+            }
+            result = reader.read_line(&mut line) => result?,
+        };
+
         if bytes_read == 0 {
             return Ok(());
         }

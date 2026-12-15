@@ -1,4 +1,4 @@
-﻿# Mini Redis text protocol
+# Mini Redis text protocol
 
 Mini Redis currently uses a deliberately small, newline-delimited text protocol. Each request is one UTF-8 line and each response is one UTF-8 line. Clients may send multiple commands over the same TCP connection.
 
@@ -51,3 +51,7 @@ hello from Rust
 - One command is processed at a time per connection, in the order received.
 - Multiple clients are served concurrently and share the same in-memory store.
 - Data is volatile and is lost when the server process stops.
+
+## Server shutdown
+
+Press Ctrl+C in the server terminal to request graceful shutdown. The listener stops accepting new connections, active handlers are notified to close, and the server waits for their tasks to finish. A command already being processed is allowed to write its response before the connection closes; idle client connections are closed promptly.

@@ -1,4 +1,4 @@
-﻿# Mini Redis
+# Mini Redis
 
 A lightweight, Redis-inspired in-memory key-value server written in Rust. The goal is to build a small systems project that makes networking, concurrency, ownership, and data-structure trade-offs easy to inspect and explain.
 
@@ -52,9 +52,11 @@ The storage module owns only key-value semantics. The server module owns TCP con
 - [x] In-memory storage engine with unit tests.
 - [x] TCP server, command parser, and line-oriented request/response protocol.
 - [x] Concurrent client connections sharing one store.
-- [ ] Graceful shutdown and connection lifecycle polish.
+- [x] Graceful shutdown and connection lifecycle management.
 - [ ] Key expiration (TTL) support.
 - [ ] Benchmarks and final documentation.
+
+The executable handles Ctrl+C by stopping the accept loop, notifying active clients, and waiting for connection tasks to close before exiting. An in-flight command is allowed to finish its response; idle connections are closed promptly.
 
 ## Requirements
 
