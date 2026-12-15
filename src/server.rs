@@ -1,13 +1,15 @@
-//! A small line-oriented TCP server for the Mini Redis command set.
+﻿//! A small line-oriented TCP server for the Mini Redis command set.
 
 use std::future::Future;
 use std::io;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{RwLock, watch};
 use tokio::task::JoinSet;
+use tokio::time::{self, MissedTickBehavior};
 
 use crate::storage::Store;
 
@@ -38,6 +40,8 @@ where
 {
     let (shutdown_sender, shutdown_receiver) = watch::channel(false);
     let mut connection_tasks = JoinSet::new();
+    let mut expiration_tick = time::interval(Duration::from_secs(1));
+    expiration_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     tokio::pin!(shutdown);
 
     loop {
@@ -58,6 +62,9 @@ where
             }
             Some(result) = connection_tasks.join_next(), if !connection_tasks.is_empty() => {
                 log_task_result(result);
+            }
+            _ = expiration_tick.tick() => {
+                store.write().await.purge_expired();
             }
         }
     }
@@ -124,6 +131,8 @@ enum Command {
     Get { key: String },
     Del { key: String },
     Exists { key: String },
+    Expire { key: String, seconds: u64 },
+    Ttl { key: String },
 }
 
 fn parse_command(line: &str) -> Result<Command, &'static str> {
@@ -183,6 +192,31 @@ fn parse_command(line: &str) -> Result<Command, &'static str> {
                 key: key.to_owned(),
             })
         }
+        "EXPIRE" => {
+            let mut parts = arguments.split_whitespace();
+            let key = parts.next().ok_or("EXPIRE requires a key and seconds")?;
+            let seconds = parts.next().ok_or("EXPIRE requires a key and seconds")?;
+            if parts.next().is_some() {
+                return Err("EXPIRE accepts exactly a key and seconds");
+            }
+            let seconds = seconds
+                .parse::<u64>()
+                .map_err(|_| "EXPIRE seconds must be a non-negative integer")?;
+            Ok(Command::Expire {
+                key: key.to_owned(),
+                seconds,
+            })
+        }
+        "TTL" => {
+            let mut parts = arguments.split_whitespace();
+            let key = parts.next().ok_or("TTL requires a key")?;
+            if parts.next().is_some() {
+                return Err("TTL accepts exactly one key");
+            }
+            Ok(Command::Ttl {
+                key: key.to_owned(),
+            })
+        }
         _ => Err("unknown command"),
     }
 }
@@ -195,7 +229,7 @@ async fn execute_command(command: Command, store: &SharedStore) -> String {
             "OK\n".to_owned()
         }
         Command::Get { key } => store
-            .read()
+            .write()
             .await
             .get(&key)
             .map_or_else(|| "(nil)\n".to_owned(), |value| format!("{value}\n")),
@@ -204,8 +238,19 @@ async fn execute_command(command: Command, store: &SharedStore) -> String {
             format!("{}\n", u8::from(removed))
         }
         Command::Exists { key } => {
-            let exists = store.read().await.exists(&key);
+            let exists = store.write().await.exists(&key);
             format!("{}\n", u8::from(exists))
+        }
+        Command::Expire { key, seconds } => {
+            let updated = store
+                .write()
+                .await
+                .expire(&key, Duration::from_secs(seconds));
+            format!("{}\n", u8::from(updated))
+        }
+        Command::Ttl { key } => {
+            let ttl = store.write().await.ttl(&key);
+            format!("{ttl}\n")
         }
     }
 }
@@ -228,6 +273,36 @@ mod tests {
     #[test]
     fn parses_commands_case_insensitively() {
         assert_eq!(parse_command("ping\n"), Ok(Command::Ping));
+    }
+
+    #[test]
+    fn parses_expire_and_ttl_commands() {
+        assert_eq!(
+            parse_command("EXPIRE session 30"),
+            Ok(Command::Expire {
+                key: "session".to_owned(),
+                seconds: 30,
+            })
+        );
+        assert_eq!(
+            parse_command("TTL session"),
+            Ok(Command::Ttl {
+                key: "session".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_expire_and_ttl_arguments() {
+        assert_eq!(
+            parse_command("EXPIRE key -1"),
+            Err("EXPIRE seconds must be a non-negative integer")
+        );
+        assert_eq!(
+            parse_command("EXPIRE key 1 extra"),
+            Err("EXPIRE accepts exactly a key and seconds")
+        );
+        assert_eq!(parse_command("TTL"), Err("TTL requires a key"));
     }
 
     #[test]

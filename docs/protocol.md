@@ -1,6 +1,6 @@
-# Mini Redis text protocol
+﻿# Mini Redis text protocol
 
-Mini Redis currently uses a deliberately small, newline-delimited text protocol. Each request is one UTF-8 line and each response is one UTF-8 line. Clients may send multiple commands over the same TCP connection.
+Mini Redis uses a deliberately small, newline-delimited text protocol. Each request is one UTF-8 line and each response is one UTF-8 line. Clients may send multiple commands over the same TCP connection.
 
 This is a learning protocol, not the Redis Serialization Protocol (RESP), and it is not compatible with standard Redis clients.
 
@@ -9,12 +9,20 @@ This is a learning protocol, not the Redis Serialization Protocol (RESP), and it
 | Request | Response | Meaning |
 | --- | --- | --- |
 | `PING` | `PONG` | Health check. |
-| `SET key value` | `OK` | Insert or replace a value. The value includes all text after the key separator, including internal spaces. |
+| `SET key value` | `OK` | Insert or replace a value. Setting a key again clears its previous expiry. |
 | `GET key` | The stored value, or `(nil)` | Retrieve a value. |
 | `DEL key` | `1` or `0` | Remove a key; `1` means it existed. |
 | `EXISTS key` | `1` or `0` | Check key presence. |
+| `EXPIRE key seconds` | `1` or `0` | Assign a non-negative, whole-second TTL. Returns `0` if the key does not exist. |
+| `TTL key` | Seconds, `-1`, or `-2` | Return whole seconds remaining; `-1` means the key has no expiry; `-2` means it is missing or expired. |
 
 Commands are case-insensitive. Keys are single whitespace-delimited tokens. Values may contain spaces but cannot contain a newline because a newline terminates a request. Empty values are not currently supported.
+
+## Expiration behavior
+
+Expiration uses a monotonic clock, so wall-clock adjustments do not extend or shorten a key's lifetime. Expired keys are treated as missing when accessed. The server also runs a periodic cleanup pass every second so expired keys that are never accessed can be reclaimed.
+
+`SET` replaces the entire entry and clears any previous TTL. `EXPIRE key 0` expires a live key immediately. Negative or non-integer TTL values are rejected.
 
 ## Errors
 
@@ -25,23 +33,23 @@ GET
 ERR GET requires a key
 ```
 
-A malformed command does not close the connection; the server continues reading subsequent lines.
+Malformed commands do not close the connection; the server continues reading subsequent lines.
 
 ## Example session
 
 ```text
 > PING
 PONG
-> SET greeting hello from Rust
+> SET session active
 OK
-> GET greeting
-hello from Rust
-> EXISTS greeting
+> TTL session
+-1
+> EXPIRE session 30
 1
-> DEL greeting
-1
-> GET greeting
-(nil)
+> TTL session
+29
+> GET session
+active
 ```
 
 ## Framing

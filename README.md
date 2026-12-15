@@ -1,15 +1,6 @@
-# Mini Redis
+﻿# Mini Redis
 
-A lightweight, Redis-inspired in-memory key-value server written in Rust. The goal is to build a small systems project that makes networking, concurrency, ownership, and data-structure trade-offs easy to inspect and explain.
-
-> **Status:** the storage engine and a line-oriented TCP server are implemented. Further work will improve lifecycle management, expiration, and operational polish.
-
-## Goals
-
-- Provide a simple TCP key-value server with a small command set.
-- Keep the implementation understandable rather than attempting to reproduce all of Redis.
-- Use safe Rust and Tokio for asynchronous networking and concurrent clients.
-- Test observable behavior, including parsing, storage semantics, and client interactions.
+A lightweight, Redis-inspired in-memory key-value server written in Rust. The project demonstrates ownership, data structures, asynchronous networking, concurrent clients, graceful shutdown, and key expiration in a compact codebase.
 
 ## Supported commands
 
@@ -20,8 +11,10 @@ A lightweight, Redis-inspired in-memory key-value server written in Rust. The go
 | `GET key` | Retrieve a value. | Value or `(nil)` |
 | `DEL key` | Delete a key. | `1` if removed, otherwise `0` |
 | `EXISTS key` | Check whether a key exists. | `1` if present, otherwise `0` |
+| `EXPIRE key seconds` | Set a non-negative whole-second time-to-live. | `1` if the key exists, otherwise `0` |
+| `TTL key` | Read the remaining whole seconds. | Seconds, `-1` for no expiry, `-2` for missing/expired |
 
-See [docs/protocol.md](docs/protocol.md) for framing, examples, and error behavior. The protocol is intentionally small and is not wire-compatible with Redis.
+The protocol is deliberately small and is not wire-compatible with Redis. See [docs/protocol.md](docs/protocol.md) for framing and examples.
 
 ## Architecture
 
@@ -42,21 +35,20 @@ See [docs/protocol.md](docs/protocol.md) for framing, examples, and error behavi
                    v
         Arc<RwLock<Store>>
           (HashMap key/value)
+                   |
+                   v
+       Expiration metadata + cleanup
 ```
 
-The storage module owns only key-value semantics. The server module owns TCP connection handling and shares the store using Tokio's asynchronous `RwLock`. Read-only commands use a read lock; mutations use a write lock.
+The storage module owns key-value and expiration semantics. The server shares it using Tokio's asynchronous `RwLock`. The server checks expiration on key access and runs a periodic cleanup pass once per second. Ctrl+C initiates graceful shutdown: the listener stops accepting clients, active handlers are notified, and connection tasks are drained.
 
-## Development roadmap
+## Design notes
 
-- [x] Project scaffold, Rust toolchain baseline, and CI checks.
-- [x] In-memory storage engine with unit tests.
-- [x] TCP server, command parser, and line-oriented request/response protocol.
-- [x] Concurrent client connections sharing one store.
-- [x] Graceful shutdown and connection lifecycle management.
-- [ ] Key expiration (TTL) support.
-- [ ] Benchmarks and final documentation.
-
-The executable handles Ctrl+C by stopping the accept loop, notifying active clients, and waiting for connection tasks to close before exiting. An in-flight command is allowed to finish its response; idle connections are closed promptly.
+- **Storage:** `HashMap<String, Entry>` keeps each value alongside optional expiration metadata based on monotonic `Instant` time.
+- **Concurrency:** Tokio tasks serve clients concurrently; a shared async read-write lock protects the store.
+- **Expiration:** `EXPIRE` assigns a TTL. `GET`, `EXISTS`, and `TTL` treat expired keys as missing; the periodic cleanup pass reclaims untouched expired entries.
+- **Protocol:** newline-delimited UTF-8 text, intentionally simpler than Redis RESP.
+- **Persistence:** data is in memory only and is lost when the process exits.
 
 ## Requirements
 
@@ -77,7 +69,7 @@ cargo test --all-targets --all-features
 cargo run
 ```
 
-The server listens on `127.0.0.1:6379` by default.
+The server listens on `127.0.0.1:6379` by default. Press Ctrl+C for graceful shutdown.
 
 A quick manual check using PowerShell:
 
@@ -88,6 +80,12 @@ $writer = [System.IO.StreamWriter]::new($stream)
 $reader = [System.IO.StreamReader]::new($stream)
 $writer.AutoFlush = $true
 $writer.WriteLine('PING')
+$reader.ReadLine()
+$writer.WriteLine('SET greeting hello from Rust')
+$reader.ReadLine()
+$writer.WriteLine('EXPIRE greeting 10')
+$reader.ReadLine()
+$writer.WriteLine('TTL greeting')
 $reader.ReadLine()
 $client.Dispose()
 ```
