@@ -1,8 +1,8 @@
-﻿# Mini Redis
+# Mini Redis
 
 A lightweight, Redis-inspired in-memory key-value server written in Rust. The goal is to build a small systems project that makes networking, concurrency, ownership, and data-structure trade-offs easy to inspect and explain.
 
-> **Status:** project foundation. Features are being added incrementally through focused pull requests; see the roadmap below.
+> **Status:** the in-memory storage engine is implemented. TCP networking, concurrent client handling, and expiration are being added through focused pull requests.
 
 ## Goals
 
@@ -24,6 +24,10 @@ A lightweight, Redis-inspired in-memory key-value server written in Rust. The go
 | `TTL key` | Inspect the remaining time-to-live. |
 
 The command protocol will be deliberately small and documented. This project is Redis-inspired, not intended to be wire-compatible with Redis.
+
+## Storage engine
+
+The current storage layer is an in-memory `HashMap<String, String>` exposed through a small `Store` API. `SET` inserts or replaces a value, `GET` borrows the stored value, `DEL` removes a key, and `EXISTS` checks key presence. The store itself is intentionally single-owner; the upcoming server layer will apply shared async synchronization around it.
 
 ## Architecture (target)
 
@@ -50,7 +54,7 @@ The command protocol will be deliberately small and documented. This project is 
 ## Development roadmap
 
 - [x] Project scaffold, Rust toolchain baseline, and CI checks.
-- [ ] In-memory storage engine and core key commands.
+- [x] In-memory storage engine (SET, GET, DEL, EXISTS) with unit tests.
 - [ ] TCP server and request/response protocol.
 - [ ] Concurrent client handling and graceful shutdown.
 - [ ] Key expiration (TTL) support.
@@ -71,7 +75,7 @@ cargo test --all-targets --all-features
 
 ## Run
 
-The server executable will be added with the TCP server implementation. At the current project-foundation stage, the crate provides the shared library scaffold only.
+The server executable will be added with the TCP server implementation. At the current stage, the crate provides the storage library only.
 
 ## Contributing
 
