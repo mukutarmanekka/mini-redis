@@ -204,3 +204,92 @@ async fn zero_second_expiration_removes_key_on_next_access() {
 
     server_task.abort();
 }
+
+#[tokio::test]
+async fn rejects_oversized_request_and_keeps_connection_usable() {
+    let (address, server_task) = start_server().await;
+    let mut client = BufReader::new(TcpStream::connect(address).await.unwrap());
+    let mut request = vec![b'A'; mini_redis::server::MAX_COMMAND_BYTES + 1];
+    request.push(b'\n');
+    client.get_mut().write_all(&request).await.unwrap();
+
+    let mut response = String::new();
+    client.read_line(&mut response).await.unwrap();
+    assert_eq!(
+        response.trim_end(),
+        format!(
+            "ERR command exceeds maximum length of {} bytes",
+            mini_redis::server::MAX_COMMAND_BYTES
+        )
+    );
+    assert_eq!(send_command(&mut client, "PING").await, "PONG");
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn rejects_invalid_utf8_and_keeps_connection_usable() {
+    let (address, server_task) = start_server().await;
+    let mut client = BufReader::new(TcpStream::connect(address).await.unwrap());
+    client.get_mut().write_all(&[0xff, b'\n']).await.unwrap();
+
+    let mut response = String::new();
+    client.read_line(&mut response).await.unwrap();
+    assert_eq!(response.trim_end(), "ERR command must be valid UTF-8");
+    assert_eq!(send_command(&mut client, "PING").await, "PONG");
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn accepts_a_request_at_the_configured_size_limit() {
+    let (address, server_task) = start_server().await;
+    let mut client = BufReader::new(TcpStream::connect(address).await.unwrap());
+    let mut request = vec![b' '; mini_redis::server::MAX_COMMAND_BYTES - 5];
+    request.extend_from_slice(b"PING\n");
+    assert_eq!(request.len(), mini_redis::server::MAX_COMMAND_BYTES);
+    client.get_mut().write_all(&request).await.unwrap();
+
+    let mut response = String::new();
+    client.read_line(&mut response).await.unwrap();
+    assert_eq!(response.trim_end(), "PONG");
+
+    server_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn handles_many_clients_concurrently() {
+    let (address, server_task) = start_server().await;
+    let mut workers = Vec::new();
+
+    for client_id in 0..32 {
+        workers.push(tokio::spawn(async move {
+            let mut client = BufReader::new(TcpStream::connect(address).await.unwrap());
+            let key = format!("client-{client_id}");
+            let value = format!("value-{client_id}");
+
+            assert_eq!(
+                send_command(&mut client, &format!("SET {key} {value}")).await,
+                "OK"
+            );
+            assert_eq!(
+                send_command(&mut client, &format!("GET {key}")).await,
+                value
+            );
+        }));
+    }
+
+    for worker in workers {
+        worker.await.unwrap();
+    }
+
+    let mut observer = BufReader::new(TcpStream::connect(address).await.unwrap());
+    for client_id in 0..32 {
+        assert_eq!(
+            send_command(&mut observer, &format!("GET client-{client_id}")).await,
+            format!("value-{client_id}")
+        );
+    }
+
+    server_task.abort();
+}

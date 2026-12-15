@@ -1,4 +1,4 @@
-﻿# Mini Redis text protocol
+# Mini Redis text protocol
 
 Mini Redis uses a deliberately small, newline-delimited text protocol. Each request is one UTF-8 line and each response is one UTF-8 line. Clients may send multiple commands over the same TCP connection.
 
@@ -16,13 +16,13 @@ This is a learning protocol, not the Redis Serialization Protocol (RESP), and it
 | `EXPIRE key seconds` | `1` or `0` | Assign a non-negative, whole-second TTL. Returns `0` if the key does not exist. |
 | `TTL key` | Seconds, `-1`, or `-2` | Return whole seconds remaining; `-1` means the key has no expiry; `-2` means it is missing or expired. |
 
-Commands are case-insensitive. Keys are single whitespace-delimited tokens. Values may contain spaces but cannot contain a newline because a newline terminates a request. Empty values are not currently supported.
+Commands are case-insensitive. Keys are single whitespace-delimited tokens. Values may contain spaces but cannot contain a newline because a newline terminates a request. Empty values are not currently supported. Each request is limited to 65,536 bytes, including its line ending. Oversized lines are discarded through the next newline and receive an `ERR` response; the client connection remains usable. Non-UTF-8 request lines also receive an `ERR` response.
 
 ## Expiration behavior
 
 Expiration uses a monotonic clock, so wall-clock adjustments do not extend or shorten a key's lifetime. Expired keys are treated as missing when accessed. The server also runs a periodic cleanup pass every second so expired keys that are never accessed can be reclaimed.
 
-`SET` replaces the entire entry and clears any previous TTL. `EXPIRE key 0` expires a live key immediately. Negative or non-integer TTL values are rejected.
+`SET` replaces the entire entry and clears any previous TTL. `EXPIRE key 0` expires a live key immediately. Negative or non-integer TTL values are rejected. Durations that cannot be represented by the platform monotonic clock are also rejected.
 
 ## Errors
 

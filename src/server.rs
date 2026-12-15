@@ -1,11 +1,11 @@
-﻿//! A small line-oriented TCP server for the Mini Redis command set.
+//! A small line-oriented TCP server for the Mini Redis command set.
 
 use std::future::Future;
 use std::io;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{RwLock, watch};
 use tokio::task::JoinSet;
@@ -15,6 +15,9 @@ use crate::storage::Store;
 
 /// Store state shared by all connected clients.
 pub type SharedStore = Arc<RwLock<Store>>;
+
+/// Maximum size of one newline-delimited request, including its line ending.
+pub const MAX_COMMAND_BYTES: usize = 64 * 1024;
 
 /// Accepts clients continuously without a shutdown condition.
 ///
@@ -95,11 +98,10 @@ async fn handle_connection(
 ) -> io::Result<()> {
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
-    let mut line = String::new();
+    let mut line = Vec::new();
 
     loop {
-        line.clear();
-        let bytes_read = tokio::select! {
+        let request = tokio::select! {
             biased;
             changed = shutdown.changed() => {
                 if changed.is_err() || *shutdown.borrow() {
@@ -107,16 +109,21 @@ async fn handle_connection(
                 }
                 continue;
             }
-            result = reader.read_line(&mut line) => result?,
+            result = read_request_line(&mut reader, &mut line) => result?,
         };
 
-        if bytes_read == 0 {
-            return Ok(());
-        }
-
-        let response = match parse_command(&line) {
-            Ok(command) => execute_command(command, &store).await,
-            Err(message) => format!("ERR {message}\n"),
+        let response = match request {
+            RequestLine::Eof => return Ok(()),
+            RequestLine::TooLong => {
+                format!("ERR command exceeds maximum length of {MAX_COMMAND_BYTES} bytes\n")
+            }
+            RequestLine::Line(bytes) => match String::from_utf8(bytes) {
+                Ok(line) => match parse_command(&line) {
+                    Ok(command) => execute_command(command, &store).await,
+                    Err(message) => format!("ERR {message}\n"),
+                },
+                Err(_) => "ERR command must be valid UTF-8\n".to_owned(),
+            },
         };
 
         write_half.write_all(response.as_bytes()).await?;
@@ -124,6 +131,54 @@ async fn handle_connection(
     }
 }
 
+enum RequestLine {
+    Line(Vec<u8>),
+    TooLong,
+    Eof,
+}
+
+async fn read_request_line<R>(reader: &mut R, line: &mut Vec<u8>) -> io::Result<RequestLine>
+where
+    R: AsyncBufRead + Unpin,
+{
+    line.clear();
+    let mut received_bytes = false;
+    let mut too_long = false;
+
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            return Ok(if !received_bytes {
+                RequestLine::Eof
+            } else if too_long {
+                RequestLine::TooLong
+            } else {
+                RequestLine::Line(std::mem::take(line))
+            });
+        }
+
+        let newline_position = available.iter().position(|byte| *byte == b'\n');
+        let consumed = newline_position.map_or(available.len(), |position| position + 1);
+        received_bytes = true;
+
+        if !too_long && line.len().saturating_add(consumed) <= MAX_COMMAND_BYTES {
+            line.extend_from_slice(&available[..consumed]);
+        } else {
+            too_long = true;
+            line.clear();
+        }
+
+        reader.consume(consumed);
+
+        if newline_position.is_some() {
+            return Ok(if too_long {
+                RequestLine::TooLong
+            } else {
+                RequestLine::Line(std::mem::take(line))
+            });
+        }
+    }
+}
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     Ping,
@@ -202,6 +257,12 @@ fn parse_command(line: &str) -> Result<Command, &'static str> {
             let seconds = seconds
                 .parse::<u64>()
                 .map_err(|_| "EXPIRE seconds must be a non-negative integer")?;
+            if Instant::now()
+                .checked_add(Duration::from_secs(seconds))
+                .is_none()
+            {
+                return Err("EXPIRE seconds exceed the supported clock range");
+            }
             Ok(Command::Expire {
                 key: key.to_owned(),
                 seconds,
@@ -303,6 +364,10 @@ mod tests {
             Err("EXPIRE accepts exactly a key and seconds")
         );
         assert_eq!(parse_command("TTL"), Err("TTL requires a key"));
+        assert_eq!(
+            parse_command("EXPIRE key 18446744073709551615"),
+            Err("EXPIRE seconds exceed the supported clock range")
+        );
     }
 
     #[test]

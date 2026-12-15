@@ -1,4 +1,4 @@
-﻿# Mini Redis
+# Mini Redis
 
 A lightweight, Redis-inspired in-memory key-value server written in Rust. The project demonstrates ownership, data structures, asynchronous networking, concurrent clients, graceful shutdown, and key expiration in a compact codebase.
 
@@ -47,7 +47,7 @@ The storage module owns key-value and expiration semantics. The server shares it
 - **Storage:** `HashMap<String, Entry>` keeps each value alongside optional expiration metadata based on monotonic `Instant` time.
 - **Concurrency:** Tokio tasks serve clients concurrently; a shared async read-write lock protects the store.
 - **Expiration:** `EXPIRE` assigns a TTL. `GET`, `EXISTS`, and `TTL` treat expired keys as missing; the periodic cleanup pass reclaims untouched expired entries.
-- **Protocol:** newline-delimited UTF-8 text, intentionally simpler than Redis RESP.
+- **Protocol:** newline-delimited UTF-8 text, intentionally simpler than Redis RESP, with a 64 KiB request-line limit.
 - **Persistence:** data is in memory only and is lost when the process exits.
 
 ## Requirements
@@ -62,6 +62,10 @@ cargo fmt --all -- --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test --all-targets --all-features
 ```
+
+## Benchmarks
+
+See [docs/benchmarking.md](docs/benchmarking.md) for the Criterion storage benchmark suite and how to run it.
 
 ## Run
 

@@ -1,4 +1,4 @@
-﻿name: Rust CI
+name: Rust CI
 
 on:
   push:
@@ -34,3 +34,6 @@ jobs:
 
       - name: Run tests
         run: cargo test --all-targets --all-features
+
+      - name: Compile benchmarks
+        run: cargo bench --no-run

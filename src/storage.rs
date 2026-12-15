@@ -56,7 +56,7 @@ impl Store {
         self.entries.contains_key(key)
     }
 
-    /// Sets a key's time-to-live. Returns false if the key does not exist.
+    /// Sets a key's time-to-live. Returns false if the key is missing or the deadline cannot be represented.
     ///
     /// A zero duration makes the key immediately expired. Expiration is checked
     /// lazily on access and by the server's periodic cleanup pass.
@@ -246,5 +246,14 @@ mod tests {
         let mut store = Store::new();
 
         assert!(!store.expire("missing", Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn expire_returns_false_for_unrepresentable_durations() {
+        let mut store = Store::new();
+        store.set("session", "active");
+
+        assert!(!store.expire("session", Duration::from_secs(u64::MAX)));
+        assert_eq!(store.ttl("session"), -1);
     }
 }
